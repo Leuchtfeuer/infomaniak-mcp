@@ -2,7 +2,7 @@
 
 ## What this is
 
-A unified MCP (Model Context Protocol) server for Infomaniak kSuite. It gives AI agents (Codex, Cursor, etc.) access to kDrive, Calendar, Mail, Contacts, AI Tools (Euria), Swiss Transfer, kMeet, Chk, and kPaste — all through one server process.
+A unified MCP (Model Context Protocol) server for Infomaniak kSuite. It gives AI agents (Codex, Cursor, etc.) access to kDrive, Calendar, Mail, Contacts, Tasks, kChat, AI Tools (Euria), Swiss Transfer, kMeet, Chk, and kPaste — all through one server process.
 
 ## Tech stack
 
@@ -20,27 +20,28 @@ src/
 ├── index.ts              # Entry point — wires services + tools, starts MCP server
 ├── config.ts             # Environment variable config loader
 ├── tool-handler.ts       # safeHandler wrapper (error boundaries), textResult/jsonResult helpers
+├── tool-filter.ts        # Which services and tools are enabled
+├── prompts/              # MCP prompts
 ├── services/             # Business logic — one file per Infomaniak service
+│   ├── http-client.ts    # Shared throttled HTTP client
 │   ├── infomaniak-api.ts # Shared HTTP client for api.infomaniak.com (Bearer token auth)
 │   ├── kdrive.ts         # kDrive file operations
 │   ├── calendar.ts       # Calendar event CRUD
+│   ├── caldav-tasks.ts   # Tasks via CalDAV
+│   ├── mail-api.ts       # Mail via the Infomaniak API
 │   ├── mail.ts           # IMAP/SMTP mail operations
+│   ├── mail-hybrid.ts    # Combines mail-api.ts and mail.ts
 │   ├── contacts.ts       # CardDAV contact operations
+│   ├── kchat.ts          # kChat
 │   ├── ai.ts             # Euria AI (OpenAI-compatible endpoints)
 │   ├── swisstransfer.ts  # Swiss Transfer file sharing
 │   ├── kmeet.ts          # kMeet video rooms
 │   ├── chk.ts            # Chk URL shortener
 │   └── kpaste.ts         # kPaste encrypted pastes (PrivateBin v2)
-└── tools/                # MCP tool registrations — one file per service
-    ├── kdrive.ts         # 9 tools
-    ├── calendar.ts       # 5 tools
-    ├── mail.ts           # 8 tools
-    ├── contacts.ts       # 7 tools
-    ├── ai.ts             # 4 tools
-    ├── swisstransfer.ts  # 2 tools
-    ├── kmeet.ts          # 3 tools
-    ├── chk.ts            # 3 tools
-    └── kpaste.ts         # 1 tool
+└── tools/                # MCP tool registrations — one file per service, plus:
+    ├── register.ts       # registerStructuredTool() and tool annotations
+    ├── help.ts           # Help tool
+    └── workflows.ts      # Tools that combine several services
 ```
 
 ## Build & run
@@ -55,31 +56,34 @@ npm start              # node dist/index.js
 
 ### Adding a new tool
 1. Add service method in `src/services/<service>.ts`
-2. Register the tool in `src/tools/<service>.ts` using `server.tool()` with zod schema
-3. Wrap handler with `safeHandler()` and use `textResult()` / `jsonResult()` helpers
+2. Register the tool in `src/tools/<service>.ts` using `registerStructuredTool()` from `src/tools/register.ts` with a zod schema
+3. Pass `readOnlyTool`, `mutatingTool` or `destructiveTool` as annotations; return `textResult()` / `jsonResult()` from the handler
 4. Wire into `src/index.ts` if it's a new service (check credentials, register conditionally)
 
 ### Tool handler pattern
 ```typescript
-server.tool(
+registerStructuredTool(
+  server,
   "tool_name",
   "Description for the AI",
   { param: z.string().describe("What this param is") },
-  safeHandler(async ({ param }) => {
+  readOnlyTool,                   // or mutatingTool / destructiveTool
+  async ({ param }) => {
     const result = await service.doSomething(param);
     return jsonResult(result);    // or textResult("...")
-  })
+  },
+  objectOutputSchema              // or textOutputSchema / arrayOutputSchema
 );
 ```
 
 ### Error handling
-All tools are wrapped in `safeHandler` which catches exceptions and returns `{ isError: true, content: [...] }` instead of crashing. Never throw from a tool handler without safeHandler.
+`registerStructuredTool()` wraps every handler in `safeHandler`, which catches exceptions and returns `{ isError: true, content: [...] }` instead of crashing. Never throw from a tool handler without safeHandler.
 
 ### Service credential gating
-In `index.ts`, each service block checks for required env vars before registering tools:
+In `index.ts`, each service block checks the tool filter and the required env vars before registering tools:
 ```typescript
-if (config.infomaniakToken && config.kdriveId) {
-  registerKDriveTools(server, new KDriveService(config));
+if (isServiceEnabled(toolFilter, "calendar") && config.infomaniakToken) {
+  registerCalendarTools(toolServer, new CalendarService(config));
 }
 ```
 
@@ -121,4 +125,4 @@ if (config.infomaniakToken && config.kdriveId) {
 See CHANGELOG.md for full backlog. Key items:
 - Swiss Transfer, kMeet, Chk endpoints need real-world verification
 - Mail needs connection pooling for performance
-- Missing: file sharing links, attachment download, recurring calendar events, newsletter API
+- Missing: newsletter API
